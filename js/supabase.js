@@ -23,8 +23,10 @@ export async function createBook(row) {
 }
 
 export async function updateBook(id, patch) {
-  const { error } = await sb.from(BOOKS).update(patch).eq('id', id);
+  const { data, error } = await sb.from(BOOKS).update(patch).eq('id', id).select('id');
   if (error) throw error;
+  // Com RLS, uma sessão expirada não gera erro: apenas nenhuma linha é alterada.
+  if (!data?.length) throw new Error('livro não encontrado ou sessão expirada');
 }
 
 export async function deleteBook(id) {

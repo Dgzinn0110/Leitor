@@ -1,6 +1,6 @@
-import { $, esc, COLORS, colorOf, plural, displayName } from './util.js';
-import { state, replaceBook } from './state.js';
-import { updateBook } from './supabase.js';
+import { $, esc, COLORS, colorOf, plural, displayName, fold } from './util.js';
+import { state, bookById, replaceBook } from './state.js';
+import { stageHighlight, stageRemoval, saveDraft } from './drafts.js';
 import { emptyState, confirmModal, toast } from './ui.js';
 import { renderMarkdown } from './markdown.js';
 import { openNoteEditor } from './note-editor.js';
@@ -20,7 +20,7 @@ export function init() {
     renderList();
   });
   $('#notesSearch').addEventListener('input', e => {
-    search = e.target.value.trim().toLowerCase();
+    search = fold(e.target.value.trim());
     renderList();
   });
   $('#notesColors').addEventListener('click', e => {
@@ -38,6 +38,13 @@ export function init() {
     const book = state.books.find(b => b.id === card.dataset.book);
     const h = book?.highlights.find(x => x.id === card.dataset.id);
     if (!book || !h) return;
+    const more = e.target.closest('[data-more]');
+    if (more) {
+      const open = card.classList.toggle('expanded');
+      more.textContent = open ? 'Ver menos' : 'Ver tudo';
+      more.setAttribute('aria-expanded', String(open));
+      return;
+    }
     if (e.target.closest('[data-edit]')) { editNote(book, h); return; }
     if (e.target.closest('[data-jump]')) { location.hash = `#/read/${book.id}/${h.page}`; return; }
     if (e.target.closest('[data-del]')) { await removeHighlight(book, h); }
@@ -67,7 +74,7 @@ function entries() {
       if (colors.size && !colors.has(h.color)) continue;
       if (onlyNotes && !(h.note || '').trim()) continue;
       if (search) {
-        const hay = `${book.name} ${displayName(book)} ${h.text || ''} ${h.note || ''}`.toLowerCase();
+        const hay = fold(`${book.name} ${displayName(book)} ${h.text || ''} ${h.note || ''}`);
         if (!hay.includes(search)) continue;
       }
       out.push({ book, h });
@@ -76,22 +83,20 @@ function entries() {
   return out.sort((a, b) => displayName(a.book).localeCompare(displayName(b.book), 'pt-BR') || (a.h.page || 0) - (b.h.page || 0));
 }
 
+/* O livro pode ter sido recarregado enquanto o modal estava aberto. */
+const current = (book) => bookById(book.id) || book;
+
 function editNote(book, h) {
   openNoteEditor(h, async (note) => {
-    const prevNote = h.note;
-    const prevUpdated = h.updated;
-    h.note = note;
-    h.updated = new Date().toISOString();
-    try {
-      await updateBook(book.id, { highlights: book.highlights });
-      replaceBook(book);
-      renderList();
-      toast(note ? 'Anotação salva.' : 'Anotação removida.', 'success');
-    } catch (err) {
-      h.note = prevNote;
-      h.updated = prevUpdated;
-      throw err;
-    }
+    const live = current(book);
+    const target = live.highlights.find(x => x.id === h.id);
+    if (!target) throw new Error('este grifo não existe mais');
+    target.note = note;
+    target.updated = new Date().toISOString();
+    stageHighlight(live, target);
+    replaceBook(live);
+    renderList();
+    if (await saveDraft(live)) toast(note ? 'Anotação salva.' : 'Anotação removida.', 'success');
   });
 }
 
@@ -103,17 +108,12 @@ async function removeHighlight(book, h) {
     danger: true,
   });
   if (!ok) return;
-  const prev = book.highlights;
-  book.highlights = book.highlights.filter(x => x.id !== h.id);
-  try {
-    await updateBook(book.id, { highlights: book.highlights });
-    replaceBook(book);
-    renderList();
-    toast('Grifo removido.', 'success');
-  } catch (err) {
-    book.highlights = prev;
-    toast('Não consegui remover: ' + (err.message || err), 'error');
-  }
+  const live = current(book);
+  live.highlights = live.highlights.filter(x => x.id !== h.id);
+  stageRemoval(live, h.id);
+  replaceBook(live);
+  renderList();
+  if (await saveDraft(live)) toast('Grifo removido.', 'success');
 }
 
 function renderList() {
@@ -157,7 +157,7 @@ function renderList() {
         <span class="note-page">p. ${h.page}</span>
       </div>
       <blockquote class="note-quote">${esc(h.text || '')}</blockquote>
-      ${note ? `<div class="note-md md-body">${renderMarkdown(note)}</div>` : ''}
+      ${note ? `<div class="note-md md-body">${renderMarkdown(note)}</div><button class="note-more" data-more aria-expanded="false" hidden>Ver tudo</button>` : ''}
       <div class="note-actions">
         <button class="btn ghost" data-edit><svg class="icon"><use href="#i-note"/></svg> ${note ? 'Editar nota' : 'Anotar'}</button>
         <button class="btn ghost" data-jump>Ir para página</button>
@@ -166,6 +166,13 @@ function renderList() {
       </div>
     </article>`;
   }).join('');
+
+  // só as notas que não cabem no cartão ganham o esmaecido e o "Ver tudo"
+  list.querySelectorAll('.note-md').forEach(el => {
+    if (el.scrollHeight <= el.clientHeight + 2) return;
+    el.classList.add('clamped');
+    el.nextElementSibling.hidden = false;
+  });
 }
 
 export function render() {

@@ -5,11 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#F0F6F6">
+<meta name="description" content="Guarde seus livros em PDF, acompanhe a leitura e organize grifos e anotações.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='7' fill='%2342BFDD'/%3E%3Cpath d='M7 17.5A1.8 1.8 0 0 1 8.8 16H17V5H8.8A1.8 1.8 0 0 0 7 6.8v10.7A1.8 1.8 0 0 0 8.8 19H17v-3' fill='none' stroke='%232F2963' stroke-width='1.8' stroke-linejoin='round'/%3E%3C/svg%3E">
 <title>Leitor</title>
 <script>
 try {
   var savedTheme = localStorage.getItem('leitor:theme');
-  document.documentElement.dataset.theme = savedTheme === 'dark' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = savedTheme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
 } catch (e) { document.documentElement.dataset.theme = 'light'; }
 </script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -68,7 +70,7 @@ try {
       <h1 id="authTitle">Entrar na sua conta</h1>
       <label class="field"><span>E-mail</span><input id="email" class="input" type="email" placeholder="voce@exemplo.com" autocomplete="email" required></label>
       <label class="field"><span>Senha</span><input id="password" class="input" type="password" placeholder="mínimo 6 caracteres" autocomplete="current-password" minlength="6" required></label>
-      <p class="form-error" id="authErr"></p>
+      <p class="form-error" id="authErr" role="alert"></p>
       <button class="btn primary block" id="signin" type="submit">Entrar</button>
       <button class="btn tonal block" id="signup" type="button">Criar conta</button>
       <p class="hint center">Ao criar a conta, confirme o e-mail antes de entrar.</p>
@@ -114,6 +116,8 @@ try {
         </header>
         <div id="dashBody"></div>
       </section>
+
+      <section class="view" data-view="error" hidden><div id="loadError"></div></section>
 
       <section class="view" data-view="library" hidden>
         <header class="page-head">
@@ -247,26 +251,28 @@ try {
     <button id="fsExit" aria-label="Sair da tela cheia"><svg class="icon"><use href="#i-close"/></svg></button>
   </div>
   <div id="hlTools" class="hl-tools" hidden>
-    <button class="sw" data-c="yellow" style="--sw:#42BFDD" aria-label="Ciano"></button>
-    <button class="sw" data-c="green" style="--sw:#BBE6E4" aria-label="Água"></button>
-    <button class="sw" data-c="blue" style="--sw:#2F2963" aria-label="Índigo"></button>
-    <button class="sw" data-c="pink" style="--sw:#FF66B3" aria-label="Rosa"></button>
+    <button class="sw" data-c="yellow" style="--sw:#42BFDD" title="Céu" aria-label="Grifar em Céu"></button>
+    <button class="sw" data-c="green" style="--sw:#BBE6E4" title="Água" aria-label="Grifar em Água"></button>
+    <button class="sw" data-c="blue" style="--sw:#2F2963" title="Índigo" aria-label="Grifar em Índigo"></button>
+    <button class="sw" data-c="pink" style="--sw:#FF66B3" title="Rosa" aria-label="Grifar em Rosa"></button>
     <button class="txt" id="hlCopy"><svg class="icon"><use href="#i-copy"/></svg> Copiar</button>
     <button class="txt" id="hlNote"><svg class="icon"><use href="#i-note"/></svg> Anotar</button>
     <button class="txt danger" id="hlDel" hidden><svg class="icon"><use href="#i-trash"/></svg> Remover</button>
   </div>
 </section>
 
+<div id="bootError" class="boot-error" hidden><p>Não consegui carregar o aplicativo. Verifique a conexão ou se um bloqueador está impedindo os scripts.</p><button class="btn primary" onclick="location.reload()">Recarregar</button></div>
 <div id="modalRoot"></div>
 <div id="toastRoot" class="toast-root" aria-live="polite"></div>
 <div id="busy" class="busy" hidden><div class="busy-card"><span class="spinner"></span><span id="busyText">Processando…</span></div></div>
 <noscript><p style="padding:2rem;font-family:system-ui">Este leitor precisa de JavaScript.</p></noscript>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/dist/umd/supabase.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/lib/marked.umd.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.5.2/dist/purify.min.js"></script>
+<script>if (!window.supabase) document.getElementById('bootError').hidden = false;</script>
 <script type="module" src="js/app.js"></script>
 </body>
 </html>

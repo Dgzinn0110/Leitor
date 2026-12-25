@@ -1,4 +1,5 @@
 import { downloadPdf } from './supabase.js';
+import { openPdf } from './pdf.js';
 
 const DB_NAME = 'leitor-db';
 const STORE = 'covers';
@@ -74,9 +75,8 @@ export async function deleteCover(book) {
 }
 
 export async function renderCoverFromBlob(blob) {
-  if (!window.pdfjsLib) throw new Error('PDF.js não carregou');
   const data = new Uint8Array(await blob.arrayBuffer());
-  const doc = await window.pdfjsLib.getDocument({ data }).promise;
+  const doc = await openPdf(data);
   try {
     const page = await doc.getPage(1);
     const base = page.getViewport({ scale: 1 });

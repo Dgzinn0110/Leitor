@@ -1,7 +1,8 @@
 import { sb } from './supabase.js';
 import { state, refreshBooks } from './state.js';
-import { $, userNameFromEmail, initials } from './util.js';
-import { toast } from './ui.js';
+import { syncDrafts } from './drafts.js';
+import { $, userNameFromEmail, initials, today } from './util.js';
+import { toast, busy, unbusy, emptyState } from './ui.js';
 import { addPdfFlow } from './upload.js';
 import * as dashboard from './dashboard.js';
 import * as library from './library.js';
@@ -15,10 +16,6 @@ const renderedRevision = new Map();
 const enteredViews = new Set();
 let lastUid = undefined;
 let routeToken = 0;
-
-if (window.pdfjsLib) {
-  window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-}
 
 function initViews() {
   for (const [name, view] of Object.entries(views)) {
@@ -87,6 +84,7 @@ function placeNavIndicator({ animate = true } = {}) {
     const fromY = prev.top - navBox.top;
     const dx = x - fromX;
     if (Math.abs(dx) < 0.5 && Math.abs(y - fromY) < 0.5 && Math.abs(w - prev.width) < 0.5) {
+      navMoveToken = 0;
       ind.getAnimations().forEach(a => a.cancel());
       return;
     }
@@ -133,24 +131,34 @@ async function route() {
     $('#appShell').hidden = true;
     $('#authView').hidden = true;
     setActive('library');
-    await reader.close();
-    if (token !== routeToken) return;
+    reader.close();
     await reader.open(id, page);
     return;
   }
 
-  await reader.close();
-  if (token !== routeToken) return;
+  reader.close();
   $('#appShell').hidden = false;
   $('#authView').hidden = true;
 
   const viewName = views[name] ? name : 'dashboard';
   setActive(viewName);
+
+  if (state.loadError) {
+    showView('error');
+    $('#loadError').innerHTML = emptyState({
+      title: 'Não consegui carregar sua biblioteca',
+      text: 'Seus livros continuam guardados. Verifique a conexão e tente de novo.',
+      action: '<button class="btn primary" data-reload>Tentar novamente</button>',
+      icon: 'i-book',
+    });
+    return;
+  }
   showView(viewName);
 
   // Reaproveita o que já está na tela quando nada mudou desde o último render.
   // Isso evita o "pisca e recarrega" ao alternar entre abas.
-  const revision = state.revision;
+  // A data entra na chave porque "hoje" muda com a aba aberta.
+  const revision = `${state.revision}|${today()}`;
   const needsRender = viewName === 'pages' || renderedRevision.get(viewName) !== revision;
   if (!needsRender) return;
 
@@ -167,31 +175,57 @@ async function enterApp() {
   const name = userNameFromEmail(email);
   $('#userName').textContent = name;
   $('#userAvatar').textContent = initials(name);
-  const avatarMobile = $('#userAvatarMobile');
-  if (avatarMobile) avatarMobile.textContent = initials(name);
   $('#authErr').textContent = '';
   $('#password').value = '';
   if (!location.hash || location.hash === '#') {
     history.replaceState(null, '', '#/dashboard');
   }
+  $('#authView').hidden = true;
+  await loadLibrary();
+}
+
+async function loadLibrary() {
+  busy('Abrindo sua biblioteca…');
   try {
     await refreshBooks();
   } catch (err) {
     toast('Não consegui carregar a biblioteca: ' + (err.message || err), 'error');
+  } finally {
+    unbusy();
   }
   await route();
 }
 
-async function leaveApp() {
-  await reader.close();
+async function leaveApp(hadSession) {
+  reader.reset();
+  pages.reset();
   state.books = [];
+  state.loadError = null;
   renderedRevision.clear();
   enteredViews.clear();
   $('#appShell').hidden = true;
   $('#authView').hidden = false;
   $('#password').value = '';
   $('#authErr').textContent = '';
-  history.replaceState(null, '', '#/');
+  // Sem sessão ao abrir um link direto, mantém o destino para depois do login.
+  if (hadSession) history.replaceState(null, '', '#/');
+}
+
+const AUTH_ERRORS = {
+  invalid_credentials: 'E-mail ou senha incorretos.',
+  email_not_confirmed: 'Confirme o e-mail que você recebeu antes de entrar.',
+  user_already_exists: 'Já existe uma conta com este e-mail. Tente entrar.',
+  email_exists: 'Já existe uma conta com este e-mail. Tente entrar.',
+  weak_password: 'Escolha uma senha mais forte.',
+  email_address_invalid: 'Este e-mail não é válido.',
+  signup_disabled: 'O cadastro de novas contas está desativado.',
+  over_email_send_rate_limit: 'Muitos e-mails enviados. Aguarde alguns minutos.',
+  over_request_rate_limit: 'Muitas tentativas. Aguarde alguns minutos.',
+};
+
+function authMessage(error) {
+  if (error?.name === 'AuthRetryableFetchError') return 'Sem conexão com o servidor. Tente de novo.';
+  return AUTH_ERRORS[error?.code] || error?.message || 'Não foi possível entrar.';
 }
 
 async function doAuth(kind) {
@@ -199,6 +233,8 @@ async function doAuth(kind) {
   const password = $('#password').value;
   const err = $('#authErr');
   err.textContent = '';
+  err.classList.remove('ok');
+  if (!$('#authForm').reportValidity()) return;
   if (!email || password.length < 6) {
     err.textContent = 'Preencha e-mail e senha (mínimo 6 caracteres).';
     return;
@@ -212,12 +248,16 @@ async function doAuth(kind) {
   try {
     const fn = kind === 'up' ? sb.auth.signUp : sb.auth.signInWithPassword;
     const { data, error } = await fn.call(sb.auth, { email, password });
-    if (error) { err.textContent = error.message; return; }
-    if (kind === 'up' && !data.session) {
+    if (error) { err.textContent = authMessage(error); return; }
+    if (kind === 'up' && data.user?.identities?.length === 0) {
+      // o Supabase responde assim quando o e-mail já tem conta
+      err.textContent = AUTH_ERRORS.user_already_exists;
+    } else if (kind === 'up' && !data.session) {
+      err.classList.add('ok');
       err.textContent = 'Conta criada. Confirme o e-mail que você recebeu e depois entre.';
     }
   } catch (e) {
-    err.textContent = e.message || 'Não foi possível entrar.';
+    err.textContent = authMessage(e);
   } finally {
     signin.disabled = signup.disabled = false;
     signin.textContent = oldIn;
@@ -228,7 +268,6 @@ async function doAuth(kind) {
 function applyTheme(theme) {
   const dark = theme === 'dark';
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  try { localStorage.setItem('leitor:theme', dark ? 'dark' : 'light'); } catch { /* ignore */ }
   const btn = $('#themeBtn');
   if (btn) {
     btn.querySelector('use')?.setAttribute('href', dark ? '#i-sun' : '#i-moon');
@@ -245,14 +284,18 @@ function bindStatic() {
     doAuth('in');
   });
   $('#signup').addEventListener('click', () => doAuth('up'));
-  $('#logoutBtn').addEventListener('click', () => sb.auth.signOut());
-  $('#logoutBtnMobile')?.addEventListener('click', () => sb.auth.signOut());
+  // só este aparelho; o padrão do Supabase encerra a sessão em todos
+  $('#logoutBtn').addEventListener('click', () => sb.auth.signOut({ scope: 'local' }));
+  $('#loadError').addEventListener('click', e => {
+    if (e.target.closest('[data-reload]')) loadLibrary();
+  });
 
-  let savedTheme = null;
-  try { savedTheme = localStorage.getItem('leitor:theme'); } catch { /* ignore */ }
-  applyTheme(savedTheme === 'dark' ? 'dark' : document.documentElement.dataset.theme);
+  // o tema inicial (salvo ou do sistema) já foi definido no <head>
+  applyTheme(document.documentElement.dataset.theme);
   $('#themeBtn')?.addEventListener('click', () => {
-    applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    applyTheme(next);
+    try { localStorage.setItem('leitor:theme', next); } catch { /* ignore */ }
   });
 
   $('#sideAdd').addEventListener('click', async () => {
@@ -270,13 +313,15 @@ initViews();
 sb.auth.onAuthStateChange((_event, session) => {
   const uid = session?.user?.id || null;
   if (uid === lastUid) return;
+  const hadSession = Boolean(lastUid);
   lastUid = uid;
   state.user = session?.user || null;
-  if (uid) enterApp();
-  else leaveApp();
+  // fora do callback: chamar o Supabase aqui dentro pode travar a autenticação
+  setTimeout(() => { if (uid) enterApp(); else leaveApp(hadSession); }, 0);
 });
 
 window.addEventListener('hashchange', () => { route(); });
+window.addEventListener('online', () => { if (state.user) syncDrafts(state.books); });
 
 let navResizeRaf = 0;
 window.addEventListener('resize', () => {

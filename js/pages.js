@@ -1,5 +1,7 @@
-import { $, $$, esc, plural, clamp, displayName } from './util.js';
-import { state, refreshBooks, bookById } from './state.js';
+import { $, $$, esc, plural, displayName } from './util.js';
+import { state, replaceBook } from './state.js';
+import { pushDraft, clearDraft } from './drafts.js';
+import { openPdf } from './pdf.js';
 import { getBook, downloadPdf, uploadPdf, updateBook, removePdf } from './supabase.js';
 import { confirmModal, toast, busy, unbusy, emptyState } from './ui.js';
 import { renderCoverFromBlob, saveCover, deleteCover } from './covers.js';
@@ -112,7 +114,8 @@ function updateEditBar() {
 
   const removed = initial.length - order.length;
   const rotated = order.filter(o => o.rot !== 0).length;
-  const initialSrcs = initial.map(o => o.src);
+  const kept = new Set(order.map(o => o.src));
+  const initialSrcs = initial.map(o => o.src).filter(src => kept.has(src));
   const moved = order.some((o, i) => initialSrcs[i] !== o.src);
   const parts = [];
   if (removed > 0) parts.push(`${removed} ${removed === 1 ? 'excluída' : 'excluídas'}`);
@@ -206,7 +209,7 @@ function renderGrid() {
 
   grid.innerHTML = order.map((item, idx) => {
     const hl = book.highlights.filter(h => h.page === item.src + 1).length;
-    return `<div class="thumb ${selected.has(item.src) ? 'selected' : ''}" data-src="${item.src}" data-rot="${item.rot}">
+    return `<div class="thumb ${selected.has(item.src) ? 'selected' : ''}" data-src="${item.src}" data-rot="${item.rot}" tabindex="0" role="group" aria-label="Página ${idx + 1}${selected.has(item.src) ? ', selecionada' : ''}">
       <div class="thumb-frame">
         <div class="thumb-skel"></div>
         <img alt="" loading="lazy">
@@ -252,15 +255,19 @@ async function loadBook(id, force = false) {
   thumbQueue = [];
   thumbCache.clear();
   thumbIO?.disconnect();
+  pdfDoc?.destroy();
+  pdfDoc = null;
+  pdfBytes = null;
 
   try {
     const blob = await downloadPdf(book.file_path);
     if (token !== loadToken) return;
     const buf = new Uint8Array(await blob.arrayBuffer());
-    pdfBytes = buf.slice();
-    pdfDoc?.destroy();
-    pdfDoc = await window.pdfjsLib.getDocument({ data: buf }).promise;
-    if (token !== loadToken) return;
+    const bytes = buf.slice(); // o PDF.js transfere o buffer original ao worker
+    const doc = await openPdf(buf);
+    if (token !== loadToken) { doc.destroy(); return; }
+    pdfDoc = doc;
+    pdfBytes = bytes;
 
     order = Array.from({ length: pdfDoc.numPages }, (_, i) => ({ src: i, rot: 0 }));
     initial = cloneOrder(order);
@@ -272,8 +279,6 @@ async function loadBook(id, force = false) {
     renderGrid();
   } catch (err) {
     if (token !== loadToken) return;
-    pdfDoc = null;
-    pdfBytes = null;
     order = [];
     $('#pagesEditBtn').disabled = true;
     status('');
@@ -295,6 +300,10 @@ function toggleSelect(src) {
   if (selected.has(src)) selected.delete(src); else selected.add(src);
   const card = $(`.thumb[data-src="${src}"]`, $('#pageGrid'));
   card?.classList.toggle('selected', selected.has(src));
+  if (card) {
+    const n = order.findIndex(o => o.src === src) + 1;
+    card.setAttribute('aria-label', `Página ${n}${selected.has(src) ? ', selecionada' : ''}`);
+  }
   updateEditBar();
 }
 
@@ -344,20 +353,26 @@ function onDragMove(e) {
   if (drag.target && drag.target !== nextTarget) drag.target.classList.remove('drop-target');
   drag.target = nextTarget;
   if (drag.target) drag.target.classList.add('drop-target');
+}
 
-  const main = window.matchMedia('(max-width:900px)').matches ? window : $('#main');
-  if (e.clientY < 100) main.scrollBy(0, -14);
-  else if (e.clientY > window.innerHeight - 100) main.scrollBy(0, 14);
+/* Rola a página enquanto o cartão é segurado perto da borda, mesmo parado. */
+function autoScroll() {
+  if (!drag) return;
+  if (drag.lastY < 100) window.scrollBy(0, -12);
+  else if (drag.lastY > window.innerHeight - 100) window.scrollBy(0, 12);
+  requestAnimationFrame(autoScroll);
 }
 
 function onDragEnd(e) {
   if (!drag) return;
   window.removeEventListener('pointermove', onDragMove);
+  window.removeEventListener('pointerup', onDragEnd);
+  window.removeEventListener('pointercancel', onDragEnd);
   const { ghost, card, target, src } = drag;
   const x = e.clientX ?? drag.lastX;
   const y = e.clientY ?? drag.lastY;
 
-  if (target) {
+  if (target && e.type !== 'pointercancel') {
     const rect = target.getBoundingClientRect();
     const sameRow = Math.abs(y - (rect.top + rect.height / 2)) < rect.height * 0.45;
     const after = sameRow
@@ -375,7 +390,7 @@ function onDragEnd(e) {
 }
 
 function startDrag(e) {
-  if (!editing) return;
+  if (!editing || drag) return;
   const handle = e.target.closest('[data-drag]');
   if (!handle) return;
   const card = handle.closest('.thumb');
@@ -404,8 +419,9 @@ function startDrag(e) {
     lastY: e.clientY,
   };
   window.addEventListener('pointermove', onDragMove);
-  window.addEventListener('pointerup', onDragEnd, { once: true });
-  window.addEventListener('pointercancel', onDragEnd, { once: true });
+  window.addEventListener('pointerup', onDragEnd);
+  window.addEventListener('pointercancel', onDragEnd);
+  requestAnimationFrame(autoScroll);
 }
 
 /* ---------- salvar ---------- */
@@ -439,7 +455,16 @@ async function saveChanges() {
 
   busy('Gerando novo PDF…');
   try {
-    const srcDoc = await window.PDFLib.PDFDocument.load(pdfBytes);
+    if (!window.PDFLib) throw new Error('o editor de PDF não carregou; recarregue a página');
+    // Progresso e grifos pendentes usam a numeração antiga: vão antes da troca.
+    await pushDraft(book);
+    let srcDoc;
+    try {
+      srcDoc = await window.PDFLib.PDFDocument.load(pdfBytes);
+    } catch (err) {
+      if (/encrypted/i.test(err?.message || '')) throw new Error('este PDF é protegido contra edição');
+      throw err;
+    }
     const out = await window.PDFLib.PDFDocument.create();
     const copied = await out.copyPages(srcDoc, order.map(o => o.src));
     copied.forEach((page, i) => {
@@ -486,14 +511,15 @@ async function saveChanges() {
       });
 
     busy('Salvando alterações…');
+    const patch = {
+      file_path: newPath,
+      pages: order.length,
+      page: newPage,
+      max: newMax,
+      highlights: newHighlights,
+    };
     try {
-      await updateBook(book.id, {
-        file_path: newPath,
-        pages: order.length,
-        page: newPage,
-        max: newMax,
-        highlights: newHighlights,
-      });
+      await updateBook(book.id, patch);
     } catch (err) {
       await removePdf(newPath).catch(() => {});
       throw err;
@@ -506,9 +532,9 @@ async function saveChanges() {
       await saveCover({ id: book.id, file_path: newPath }, cover);
     } catch { /* capa é opcional */ }
 
-    await refreshBooks();
-    const fresh = bookById(book.id);
-    if (fresh) book = fresh;
+    clearDraft(book.id);
+    book = { ...book, ...patch };
+    replaceBook(book);
     resetEditState();
     await loadBook(book.id, true);
     toast('Páginas atualizadas.', 'success');
@@ -566,6 +592,31 @@ export function init() {
   });
 
   $('#pageGrid').addEventListener('pointerdown', startDrag);
+  $('#pageGrid').addEventListener('keydown', e => {
+    if (!e.target.matches('.thumb') || (e.key !== 'Enter' && e.key !== ' ')) return;
+    e.preventDefault();
+    e.target.click();
+  });
+
+  window.addEventListener('beforeunload', e => {
+    if (editing && isDirty()) e.preventDefault();
+  });
+}
+
+/* Ao sair da conta, descarta o livro aberto e qualquer edição pendente. */
+export function reset() {
+  loadToken++;
+  thumbToken++;
+  resetEditState();
+  pdfDoc?.destroy();
+  pdfDoc = null;
+  pdfBytes = null;
+  book = null;
+  currentId = null;
+  order = [];
+  initial = [];
+  thumbCache.clear();
+  $('#pageGrid').innerHTML = '';
 }
 
 export async function render() {
@@ -593,6 +644,8 @@ export async function render() {
   const routeId = parts[0] === 'pages' ? parts[1] : null;
   let id = routeId || currentId || state.lastBookId;
   if (!state.books.some(b => b.id === id)) id = state.books[0].id;
+  // abrir outro livro com uma edição em andamento não pode descartá-la em silêncio
+  if (editing && id !== currentId && !(await leaveEdit())) id = currentId;
   sel.value = id;
   window.history.replaceState(null, '', `#/pages/${id}`);
 

@@ -3,6 +3,7 @@ import { refreshBooks, state } from './state.js';
 import { cleanTitle, uuid, esc } from './util.js';
 import { toast, setBtnBusy, confirmModal } from './ui.js';
 import { renderCoverFromBlob, saveCover } from './covers.js';
+import { openPdf } from './pdf.js';
 
 const MAX_FREE = 50 * 1024 * 1024;
 
@@ -26,7 +27,10 @@ function choosePdf() {
   });
 }
 
+let uploading = false;
+
 export async function addPdfFlow(btn) {
+  if (uploading) { toast('Aguarde: já há um PDF sendo enviado.'); return null; }
   if (!state.user) { toast('Faça login primeiro.', 'error'); return null; }
   const file = await choosePdf();
   if (!file) return null;
@@ -43,6 +47,8 @@ export async function addPdfFlow(btn) {
     if (!ok) return null;
   }
 
+  if (uploading) return null;
+  uploading = true;
   const restore = setBtnBusy(btn, 'Lendo PDF…');
   const stage = (text) => { if (btn) btn.textContent = text; };
 
@@ -50,9 +56,11 @@ export async function addPdfFlow(btn) {
     const buffer = await file.arrayBuffer();
     let doc;
     try {
-      doc = await window.pdfjsLib.getDocument({ data: new Uint8Array(buffer) }).promise;
-    } catch {
-      throw new Error('não consegui ler este PDF (ele pode estar protegido por senha)');
+      doc = await openPdf(new Uint8Array(buffer));
+    } catch (err) {
+      if (err?.name === 'PasswordException') throw new Error('este PDF é protegido por senha');
+      if (err?.name === 'InvalidPDFException') throw new Error('o arquivo está corrompido ou não é um PDF');
+      throw err;
     }
     const pages = doc.numPages;
     doc.destroy();
@@ -90,5 +98,6 @@ export async function addPdfFlow(btn) {
     return null;
   } finally {
     restore();
+    uploading = false;
   }
 }
