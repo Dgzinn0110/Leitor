@@ -1,0 +1,12 @@
+# Sistema operacional / editor
+Thumbs.db
+desktop.ini
+.DS_Store
+*.swp
+
+# Segredos locais (se um dia forem usados)
+.env
+.env.*
+
+# Referência local de design (skill de terceiros, não faz parte do app)
+SKILL.md
