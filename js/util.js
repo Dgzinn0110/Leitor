@@ -16,12 +16,8 @@ export const fmtDate = (key) => {
 
 export const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
 
-export const debounce = (fn, ms = 200) => {
-  let t;
-  const wrapped = (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
-  wrapped.cancel = () => clearTimeout(t);
-  return wrapped;
-};
+/* Texto para busca: sem acentos e em minúsculas ("memoria" encontra "Memória"). */
+export const fold = (s = '') => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 
 export function uuid() {
   if (crypto.randomUUID) return crypto.randomUUID();
@@ -82,7 +78,10 @@ export function coverGradient(seed = '') {
 
 export function normalizeBook(book) {
   const b = { ...book };
-  b.log = b.log && typeof b.log === 'object' && !Array.isArray(b.log) ? b.log : {};
+  b.pages = Number(b.pages) || 0;
+  b.page = Number(b.page) || 1;
+  b.max = Number(b.max) || 0;
+  b.log = b.log && typeof b.log === 'object' && !Array.isArray(b.log) ? { ...b.log } : {};
   b.highlights = Array.isArray(b.highlights) ? b.highlights.map(h => ({
     ...h,
     note: typeof h.note === 'string' ? h.note : '',
@@ -92,6 +91,7 @@ export function normalizeBook(book) {
 }
 
 export const COLORS = {
+  // as chaves são as gravadas no banco; os nomes seguem a paleta atual
   yellow: { label: 'Céu', hex: '#42BFDD', opacity: 0.42 },
   green: { label: 'Água', hex: '#BBE6E4', opacity: 0.9 },
   blue: { label: 'Índigo', hex: '#2F2963', opacity: 0.26 },
@@ -102,7 +102,7 @@ export const colorOf = (key) => COLORS[key] || COLORS.yellow;
 
 export const pagePct = (book) => {
   if (!book || !book.pages) return 0;
-  return Math.round((Number(book.max || 0) / book.pages) * 100);
+  return clamp(Math.round((Number(book.max || 0) / book.pages) * 100), 0, 100);
 };
 
 export const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -121,7 +121,6 @@ export function greeting() {
 }
 
 export function userNameFromEmail(email = '') {
-  const raw = String(email).split('@')[0] || 'leitor';
-  const name = raw.replace(/[._-]+/g, ' ').replace(/\d+/g, ' ').trim();
-  return name.charAt(0).toUpperCase() + name.slice(1);
+  const name = String(email).split('@')[0].replace(/[\d._+-]+/g, ' ').trim() || 'leitor';
+  return name.split(/\s+/).map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
 }

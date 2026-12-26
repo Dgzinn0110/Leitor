@@ -1,5 +1,5 @@
-import { $, $$, esc, initials, coverGradient, pagePct, plural, displayName } from './util.js';
-import { state, refreshBooks, forgetBook } from './state.js';
+import { $, $$, esc, initials, coverGradient, pagePct, plural, displayName, fold } from './util.js';
+import { state, forgetBook } from './state.js';
 import { deleteBook, removePdf } from './supabase.js';
 import { getCover, queueCover, deleteCover } from './covers.js';
 import { addPdfFlow } from './upload.js';
@@ -10,10 +10,6 @@ let sort = 'recent';
 let coverIO = null;
 
 export function init() {
-  $('#libAdd')?.addEventListener('click', async () => {
-    const id = await addPdfFlow($('#sideAdd'));
-    if (id) render();
-  });
   $('#libSearch').addEventListener('input', e => {
     query = e.target.value.trim();
     renderGrid();
@@ -42,8 +38,8 @@ export function init() {
 }
 
 function filtered() {
-  const q = query.toLowerCase();
-  const list = q ? state.books.filter(b => `${b.name} ${displayName(b)}`.toLowerCase().includes(q)) : [...state.books];
+  const q = fold(query);
+  const list = q ? state.books.filter(b => fold(`${b.name} ${displayName(b)}`).includes(q)) : [...state.books];
   return list.sort((a, b) => {
     if (sort === 'title') return displayName(a).localeCompare(displayName(b), 'pt-BR');
     if (sort === 'progress') return pagePct(b) - pagePct(a);
@@ -65,7 +61,6 @@ async function removeBook(book) {
     await deleteCover(book).catch(() => {});
     await removePdf(book.file_path).catch(() => toast('O PDF não pôde ser apagado do armazenamento.', 'error'));
     forgetBook(book.id);
-    await refreshBooks();
     render();
     toast('Livro removido.', 'success');
   } catch (err) {
@@ -117,7 +112,7 @@ function renderGrid() {
   }
 
   $('#libSub').textContent = query
-    ? `${list.length} de ${state.books.length} livros encontrados.`
+    ? `${list.length} de ${state.books.length} ${state.books.length === 1 ? 'livro encontrado' : 'livros encontrados'}.`
     : `${plural(state.books.length, 'livro', 'livros')} na estante.`;
 
   if (!list.length) {

@@ -1,6 +1,8 @@
-import { $, esc, today, clamp, colorOf, uuid, displayName } from './util.js';
-import { rememberBook, replaceBook } from './state.js';
-import { getBook, downloadPdf, updateBook } from './supabase.js';
+import { $, esc, today, clamp, colorOf, uuid, displayName, pagePct } from './util.js';
+import { bookById, rememberBook, replaceBook } from './state.js';
+import { getBook, downloadPdf } from './supabase.js';
+import { applyDraft, stageProgress, stageHighlight, stageRemoval, saveDraft } from './drafts.js';
+import { openPdf } from './pdf.js';
 import { toast, confirmModal } from './ui.js';
 import { getCover, saveCover, renderCoverFromBlob } from './covers.js';
 import { openNoteEditor } from './note-editor.js';
@@ -23,14 +25,11 @@ let renderId = 0;
 let textBase = null;
 
 let saveT = null;
-let hlT = null;
-let hlDirty = false;
-let hlVersion = 0;
-let hlSavedVersion = 0;
 let drawT = null;
 let selT = null;
 let openToken = 0;
 
+const MAX_HIGHLIGHT_TEXT = 4000;
 const blobCache = new Map();
 let pending = null;
 let hitId = null;
@@ -56,14 +55,11 @@ export async function open(id, pageParam) {
   try {
     const data = await getBook(id);
     if (token !== openToken) return;
-    book = data;
+    book = applyDraft(data);
+    replaceBook(book);
     rememberBook(id);
 
     $('#rTitle').textContent = displayName(book);
-    $('#rTotal').textContent = `/ ${book.pages}`;
-    $('#fsTotal').textContent = `/ ${book.pages}`;
-    $('#rPage').max = book.pages;
-    $('#fsPage').max = book.pages;
     renderPanel();
 
     let blob = blobCache.get(book.file_path);
@@ -74,20 +70,24 @@ export async function open(id, pageParam) {
       if (blobCache.size > 3) blobCache.delete(blobCache.keys().next().value);
     }
 
-    getCover(book).then(url => {
+    getCover(data).then(url => {
       if (!url) {
-        renderCoverFromBlob(blob).then(u => saveCover(book, u)).catch(() => {});
+        renderCoverFromBlob(blob).then(u => saveCover(data, u)).catch(() => {});
       }
     }).catch(() => {});
 
     const bytes = new Uint8Array(await blob.arrayBuffer());
     if (token !== openToken) return;
-    pdf = await window.pdfjsLib.getDocument({ data: bytes }).promise;
-    if (token !== openToken) { pdf.destroy(); pdf = null; return; }
+    const doc = await openPdf(bytes);
+    if (token !== openToken) { doc.destroy(); return; }
+    pdf = doc;
 
-    hlDirty = false;
-    hlVersion = 0;
-    hlSavedVersion = 0;
+    // O arquivo é a referência: o total gravado no banco pode estar errado.
+    book.pages = pdf.numPages;
+    $('#rTotal').textContent = `/ ${book.pages}`;
+    $('#fsTotal').textContent = `/ ${book.pages}`;
+    $('#rPage').max = book.pages;
+    $('#fsPage').max = book.pages;
     $('#rLoading').hidden = true;
     wrap.hidden = false;
 
@@ -113,110 +113,97 @@ export async function open(id, pageParam) {
   }
 }
 
-export async function close() {
+export function close() {
   openToken++;
-  clearTimeout(saveT);
-  clearTimeout(hlT);
+  renderId++;
   clearTimeout(selT);
   clearTimeout(drawT);
-  if (book) await flushAll();
+  if (book) {
+    // As outras telas já mostram o estado novo; o envio segue em segundo plano.
+    if (saveT) flush();
+    replaceBook(book);
+  }
   try { renderTask?.cancel(); } catch { /* ignore */ }
   try { textTask?.cancel?.(); } catch { /* ignore */ }
-  try { await pdf?.destroy(); } catch { /* ignore */ }
+  pdf?.destroy().catch(() => {});
   pdf = null;
   book = null;
   cur = 1;
   zoom = 1;
   pending = null;
   hitId = null;
-  hlDirty = false;
+  textBase = null;
   wrap.hidden = true;
   textLayer.replaceChildren();
   hlLayer.innerHTML = '';
   hideTools();
   hidePanel();
   reader.classList.remove('immersive', 'ov');
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   reader.hidden = true;
   document.body.classList.remove('reading');
 }
 
-/* ---------- persistência ---------- */
-function scheduleSave() {
-  clearTimeout(saveT);
-  saveT = setTimeout(flushProgress, 700);
+/* Ao sair da conta, não deixa PDFs da pessoa anterior na memória. */
+export function reset() {
+  close();
+  blobCache.clear();
 }
 
-async function flushProgress() {
+/* ---------- persistência ---------- */
+/* A mudança vai na hora para o rascunho local; o envio espera uma pausa. */
+function scheduleSave(delay) {
+  clearTimeout(saveT);
+  saveT = setTimeout(flush, delay);
+}
+
+function flush() {
   clearTimeout(saveT);
   saveT = null;
-  if (!book) return true;
-  try {
-    await updateBook(book.id, { page: book.page, max: book.max, log: book.log });
-    replaceBook(book);
-    return true;
-  } catch (err) {
-    toast('Não consegui salvar o progresso: ' + (err.message || err), 'error');
-    return false;
-  }
+  return book ? saveDraft(book) : Promise.resolve(true);
 }
 
-function saveHL() {
-  hlDirty = true;
-  hlVersion++;
-  clearTimeout(hlT);
-  hlT = setTimeout(flushHL, 600);
-}
-
-async function flushHL() {
-  clearTimeout(hlT);
-  hlT = null;
-  if (!book || !hlDirty) return true;
-  const version = hlVersion;
-  try {
-    await updateBook(book.id, { highlights: book.highlights });
-    hlSavedVersion = Math.max(hlSavedVersion, version);
-    if (hlVersion === version) hlDirty = false;
-    replaceBook(book);
-    if (hlDirty) setTimeout(flushHL, 300);
-    return true;
-  } catch (err) {
-    toast('Não consegui salvar os grifos: ' + (err.message || err), 'error');
-    return false;
-  }
-}
-
-async function flushAll() {
-  await flushProgress();
-  await flushHL();
+function saveHighlight(h) {
+  stageHighlight(book, h);
+  scheduleSave(600);
 }
 
 /* ---------- navegação ---------- */
 async function goTo(n, opts = {}) {
   if (!pdf || !book) return;
-  n = clamp(parseInt(n, 10) || 1, 1, book.pages);
+  const asked = parseInt(n, 10);
+  n = clamp(Number.isNaN(asked) ? cur : asked, 1, book.pages);
+  if (n === cur && !opts.initial) { updateUI(); return; }
   cur = n;
   if (n > book.max) {
+    // Um salto (sumário, miniatura, número digitado) avança o progresso,
+    // mas só a página aberta conta como lida no dia.
     const t = today();
-    book.log[t] = (Number(book.log[t]) || 0) + (n - book.max);
+    book.log[t] = (Number(book.log[t]) || 0) + 1;
     book.max = n;
   }
   book.page = n;
-  scheduleSave();
+  stageProgress(book);
+  scheduleSave(700);
   hideTools();
   pending = null;
   hitId = null;
   updateUI();
-  renderHighlights();
+  // grifos e texto da página anterior não podem ficar sobre a nova
+  hlLayer.innerHTML = '';
+  textLayer.replaceChildren();
+  textBase = null;
+  const opened = openToken;
   await draw(n);
+  if (opened !== openToken || cur !== n) return;
   stage.scrollTop = 0;
   stage.scrollLeft = Math.max(0, (stage.scrollWidth - stage.clientWidth) / 2);
   if (!opts.initial) history.replaceState(null, '', `#/read/${book.id}/${n}`);
-  rememberBook(book.id);
 }
 
 function updateUI() {
   if (!book) return;
-  const pct = Math.round((book.max / book.pages) * 100) || 0;
+  const pct = pagePct(book);
   $('#rPage').value = cur;
   $('#fsPage').value = cur;
   $('#rPrev').disabled = cur <= 1;
@@ -232,15 +219,18 @@ function updateUI() {
 
 /* ---------- desenho ---------- */
 async function draw(n) {
-  try { await drawInner(n); }
-  catch (err) { console.error(err); toast('Erro ao desenhar a página: ' + (err.message || err), 'error'); }
+  const id = ++renderId;
+  try { await drawInner(n, id); }
+  catch (err) {
+    if (id !== renderId) return; // substituído por outro desenho ou leitor fechado
+    console.error(err); toast('Erro ao desenhar a página: ' + (err.message || err), 'error'); }
 }
 
-async function drawInner(n) {
-  const id = ++renderId;
+async function drawInner(n, id) {
   const page = await pdf.getPage(n);
   if (id !== renderId) return;
   const tcPromise = page.getTextContent();
+  tcPromise.catch(() => {}); // o erro é tratado no await abaixo
   const base = page.getViewport({ scale: 1 });
   const imm = reader.classList.contains('immersive');
   const cs = getComputedStyle(stage);
@@ -277,6 +267,7 @@ async function drawInner(n) {
   canvas.height = tmp.height;
   canvas.getContext('2d').drawImage(tmp, 0, 0);
   tmp.width = tmp.height = 0;
+  renderHighlights();
 
   const tc = await tcPromise;
   if (id !== renderId) return;
@@ -353,7 +344,8 @@ function renderHighlights() {
 function renderPanel() {
   const list = $('#panelList');
   if (!book) { list.innerHTML = ''; return; }
-  const hs = [...book.highlights].sort((a, b) => a.page - b.page);
+  const top = h => h.rects[0]?.y ?? 0;
+  const hs = [...book.highlights].sort((a, b) => a.page - b.page || top(a) - top(b));
   list.innerHTML = hs.length ? hs.map(h => {
     const c = colorOf(h.color);
     const hasNote = (h.note || '').trim();
@@ -431,7 +423,8 @@ function checkSel() {
     if (!hitId) hideTools();
     return;
   }
-  const text = s.toString().replace(/\s+/g, ' ').trim();
+  const full = s.toString().trim();
+  const text = full.replace(/\s+/g, ' ').trim();
   if (!text) { hideTools(); return; }
   const wb = wrap.getBoundingClientRect();
   const raw = [...r.getClientRects()].filter(c => c.width > 1 && c.height > 1 && c.height < wb.height * 0.15);
@@ -443,7 +436,8 @@ function checkSel() {
   if (!kept.length) { hideTools(); return; }
   const lines = mergeLines(kept);
   pending = {
-    text: text.slice(0, 600),
+    full,
+    text: text.slice(0, MAX_HIGHLIGHT_TEXT),
     rects: lines.map(c => ({
       x: (c.left - wb.left) / wb.width,
       y: (c.top - wb.top) / wb.height,
@@ -456,7 +450,6 @@ function checkSel() {
 }
 
 function afterHLChange() {
-  saveHL();
   renderHighlights();
   renderPanel();
   getSelection()?.removeAllRanges();
@@ -473,8 +466,9 @@ function applyColor(color) {
     if (!h) return;
     h.color = color;
     h.updated = now;
+    saveHighlight(h);
   } else if (pending) {
-    book.highlights.push({
+    const h = {
       id: uuid(),
       page: cur,
       color,
@@ -483,7 +477,9 @@ function applyColor(color) {
       note: '',
       created: now,
       updated: now,
-    });
+    };
+    book.highlights.push(h);
+    saveHighlight(h);
   } else return;
   afterHLChange();
 }
@@ -498,28 +494,29 @@ async function removeHit() {
     confirmText: 'Remover',
     danger: true,
   });
-  if (!ok) return;
+  if (!ok || !book?.highlights.some(x => x.id === h.id)) return;
   book.highlights = book.highlights.filter(x => x.id !== h.id);
+  stageRemoval(book, h.id);
+  scheduleSave(600);
   afterHLChange();
   toast('Grifo removido.', 'success');
 }
 
 function openNoteFor(h) {
+  const owner = book;
   openNoteEditor(h, async (note) => {
-    const prevNote = h.note;
-    const prevUpdated = h.updated;
-    h.note = note;
-    h.updated = new Date().toISOString();
-    saveHL();
-    const ok = await flushHL();
-    if (!ok) {
-      h.note = prevNote;
-      h.updated = prevUpdated;
-      throw new Error('falha ao salvar');
-    }
+    // Se a pessoa saiu do leitor com o modal aberto, grava no livro certo.
+    const live = book?.id === owner.id ? book : (bookById(owner.id) || owner);
+    const target = live.highlights.find(x => x.id === h.id);
+    if (!target) throw new Error('este grifo não existe mais');
+    target.note = note;
+    target.updated = new Date().toISOString();
+    stageHighlight(live, target);
     renderHighlights();
     renderPanel();
-    toast(note ? 'Anotação salva.' : 'Anotação removida.', 'success');
+    const ok = await saveDraft(live);
+    if (live !== book) replaceBook(live);
+    if (ok) toast(note ? 'Anotação salva.' : 'Anotação removida.', 'success');
   });
 }
 
@@ -543,7 +540,7 @@ function annotate() {
     updated: now,
   };
   book.highlights.push(h);
-  saveHL();
+  saveHighlight(h);
   renderHighlights();
   renderPanel();
   pending = null;
@@ -628,7 +625,7 @@ export function init() {
     if (e.target.closest('#hlCopy')) {
       const text = hitId
         ? book?.highlights.find(h => h.id === hitId)?.text
-        : pending?.text;
+        : pending?.full;
       if (text) {
         navigator.clipboard?.writeText(text)
           .then(() => toast('Texto copiado.'))
@@ -691,6 +688,7 @@ export function init() {
     if (e.touches.length < 2) pinch = null;
     if (pinched) { if (e.touches.length === 0) pinched = false; return; }
     if (!pdf || zoom > 1.02) return;
+    if (!getSelection()?.isCollapsed) return; // está selecionando texto, não virando página
     const dx = e.changedTouches[0].clientX - sx;
     const dy = e.changedTouches[0].clientY - sy;
     if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 2) goTo(cur + (dx < 0 ? 1 : -1));
@@ -700,11 +698,11 @@ export function init() {
     if (reader.hidden || !pdf || document.querySelector('.modal-backdrop')) return;
     const tag = e.target.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-    if (e.ctrlKey || e.metaKey) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === 'f' || e.key === 'F') toggleImmersive();
-    else if (e.key === 'Escape') { exitImmersive(); hideTools(); hidePanel(); }
-    else if (e.key === 'ArrowRight') goTo(cur + 1);
-    else if (e.key === 'ArrowLeft') goTo(cur - 1);
+    else if (e.key === 'Escape') { exitImmersive(); hideTools(); if (!$('#readerPanel').hidden) togglePanel(false); }
+    else if (e.key === 'ArrowRight' || e.key === 'PageDown') goTo(cur + 1);
+    else if (e.key === 'ArrowLeft' || e.key === 'PageUp') goTo(cur - 1);
     else if (e.key === '+' || e.key === '=') setZoom(zoom * 1.25);
     else if (e.key === '-') setZoom(zoom / 1.25);
     else if (e.key === '0') setZoom(1);
@@ -716,10 +714,10 @@ export function init() {
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && book) flushAll();
+    if (document.hidden && saveT) flush();
   });
   window.addEventListener('pagehide', () => {
-    if (book) flushAll();
+    if (saveT) flush();
   });
 
   let rz;

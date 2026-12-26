@@ -6,7 +6,8 @@ Aplicativo web pessoal para guardar livros em PDF e acompanhar a leitura: progre
 
 - **Conta:** cadastro e login com Supabase Auth.
 - **Biblioteca:** upload de PDF, capas geradas automaticamente a partir da primeira página, busca, ordenação e remoção.
-- **Leitor:** PDF renderizado página a página, progresso salvo automaticamente, zoom, rotação e navegação por teclado/toque.
+- **Leitor:** PDF renderizado página a página, progresso salvo automaticamente, zoom, tela cheia e navegação por teclado/toque.
+- **Sem perda de dados:** progresso e grifos ficam guardados no navegador até o Supabase confirmar; se a conexão cair, são enviados depois.
 - **Grifos e anotações:** grifos em quatro cores diretamente sobre o texto do PDF e anotações em Markdown com preview.
 - **Organizar páginas:** reordenar por arrastar, rotacionar, excluir páginas e salvar um novo PDF.
 - **Dashboard:** livro em andamento, cards de estatísticas, gráfico dos últimos 14 dias e itens recentes.
@@ -34,6 +35,8 @@ Todas as bibliotecas de terceiros são carregadas por CDN direto no `index.html`
     ├── app.js          # inicialização, autenticação, rotas, tema e indicador da navbar
     ├── state.js        # estado em memória dos livros e revisão de renderização
     ├── supabase.js     # cliente Supabase e operações de banco/storage
+    ├── drafts.js       # rascunhos locais e envio de progresso e grifos
+    ├── pdf.js          # abertura de PDFs (opções de segurança e fontes)
     ├── config.js       # URL, chave publicável e bucket do Supabase
     ├── dashboard.js    # tela de início e estatísticas
     ├── library.js      # biblioteca de livros

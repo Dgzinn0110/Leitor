@@ -13,8 +13,9 @@ export function toast(message, kind = 'info') {
   }, 4600);
 }
 
-export function openModal({ title = '', body = '', footer = [], onClose = null, className = '' }) {
+export function openModal({ title = '', body = '', footer = [], onClose = null, beforeClose = null, className = '' }) {
   const root = $('#modalRoot');
+  const previousFocus = document.activeElement;
   const backdrop = document.createElement('div');
   backdrop.className = 'modal-backdrop';
   backdrop.innerHTML = `
@@ -40,7 +41,7 @@ export function openModal({ title = '', body = '', footer = [], onClose = null, 
     if (cfg.id) btn.id = cfg.id;
     btn.addEventListener('click', () => {
       if (cfg.onClick) cfg.onClick(close);
-      else close();
+      else requestClose();
     });
     footEl.append(btn);
   });
@@ -54,15 +55,36 @@ export function openModal({ title = '', body = '', footer = [], onClose = null, 
     backdrop.classList.remove('open');
     setTimeout(() => backdrop.remove(), 170);
     onClose?.();
+    if (previousFocus?.isConnected) previousFocus.focus?.({ preventScroll: true });
   };
-  const onKey = (e) => {
-    if (e.key !== 'Escape') return;
-    if (root.lastElementChild !== backdrop) return;
+  // Fechamento pedido pela pessoa (X, Esc, clique fora, Cancelar): pode ser recusado.
+  let asking = false;
+  const requestClose = async () => {
+    if (closed || asking) return;
+    if (beforeClose) {
+      asking = true;
+      const ok = await beforeClose();
+      asking = false;
+      if (!ok) return;
+    }
     close();
   };
+  const onKey = (e) => {
+    if (root.lastElementChild !== backdrop) return;
+    if (e.key === 'Escape') { requestClose(); return; }
+    if (e.key !== 'Tab') return;
+    const items = [...backdrop.querySelectorAll('button, input, textarea, select, a[href]')]
+      .filter(el => !el.disabled && el.offsetParent);
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    const inside = backdrop.contains(document.activeElement);
+    if (e.shiftKey && (!inside || document.activeElement === first)) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && (!inside || document.activeElement === last)) { e.preventDefault(); first.focus(); }
+  };
   document.addEventListener('keydown', onKey);
-  backdrop.querySelectorAll('[data-close]').forEach(el => el.addEventListener('click', close));
-  backdrop.addEventListener('mousedown', e => { if (e.target === backdrop) close(); });
+  backdrop.querySelectorAll('[data-close]').forEach(el => el.addEventListener('click', requestClose));
+  backdrop.addEventListener('mousedown', e => { if (e.target === backdrop) requestClose(); });
 
   root.append(backdrop);
   requestAnimationFrame(() => {
@@ -111,9 +133,11 @@ export function setBtnBusy(btn, text) {
   if (!btn) return () => {};
   const old = btn.innerHTML;
   btn.disabled = true;
+  btn.classList.add('is-busy');
   btn.textContent = text;
   return () => {
     btn.disabled = false;
+    btn.classList.remove('is-busy');
     btn.innerHTML = old;
   };
 }

@@ -23,7 +23,11 @@ export function renderMarkdown(src = '') {
   ensure();
   try {
     const html = window.marked.parse(text);
-    return window.DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
+    return window.DOMPurify.sanitize(html, {
+      USE_PROFILES: { html: true },
+      FORBID_TAGS: ['style', 'form', 'button', 'textarea', 'select'],
+      FORBID_ATTR: ['style'],
+    });
   } catch {
     return `<p>${esc(text)}</p>`;
   }
@@ -36,6 +40,7 @@ export function plainMarkdown(src = '') {
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/^[#>*\s-]+/gm, '')
+    .replace(/^\[[ x]\]\s*/gim, '')
     .replace(/[*_~]/g, '')
     .replace(/\s*\n\s*/g, ' · ')
     .replace(/(?:·\s*){2,}/g, '· ')

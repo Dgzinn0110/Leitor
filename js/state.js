@@ -1,15 +1,28 @@
 import { listBooks } from './supabase.js';
+import { applyDraft, clearDraft, syncDrafts } from './drafts.js';
+
+function storedLastBook() {
+  try { return localStorage.getItem('leitor:lastBook'); } catch { return null; }
+}
 
 export const state = {
   user: null,
   books: [],
   revision: 0,
-  lastBookId: localStorage.getItem('leitor:lastBook') || null,
+  loadError: null,
+  lastBookId: storedLastBook(),
 };
 
 export async function refreshBooks() {
-  state.books = await listBooks();
+  try {
+    state.books = (await listBooks()).map(applyDraft);
+    state.loadError = null;
+  } catch (err) {
+    state.loadError = err;
+    throw err;
+  }
   state.revision += 1;
+  syncDrafts(state.books);
   return state.books;
 }
 
@@ -30,6 +43,7 @@ export function replaceBook(book) {
 }
 
 export function forgetBook(id) {
+  clearDraft(id);
   state.books = state.books.filter(b => b.id !== id);
   state.revision += 1;
   if (state.lastBookId === id) {

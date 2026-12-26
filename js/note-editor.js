@@ -1,5 +1,5 @@
 import { esc } from './util.js';
-import { openModal, toast } from './ui.js';
+import { openModal, confirmModal, toast } from './ui.js';
 import { renderMarkdown } from './markdown.js';
 
 export function openNoteEditor(highlight, onSave) {
@@ -35,6 +35,12 @@ export function openNoteEditor(highlight, onSave) {
   const modal = openModal({
     title: 'Anotação',
     body: wrap,
+    beforeClose: () => saving || ta.value.trim() === (highlight.note || '').trim() || confirmModal({
+      title: 'Descartar anotação?',
+      message: 'O que você escreveu ainda não foi salvo.',
+      confirmText: 'Descartar',
+      danger: true,
+    }),
     footer: [
       { label: 'Cancelar', kind: 'ghost' },
       {

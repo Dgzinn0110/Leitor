@@ -6,10 +6,7 @@ import { emptyState } from './ui.js';
 import { plainMarkdown } from './markdown.js';
 
 export function init() {
-  $('#dashAdd')?.addEventListener('click', async () => {
-    await addPdfFlow($('#sideAdd'));
-    render();
-  });
+  /* os eventos são ligados a cada render */
 }
 
 function pickContinue() {
@@ -130,7 +127,7 @@ export function render() {
   }).join('');
 
   const recentHtml = recent.length ? recent.map(({ book, h }) => {
-    const text = (h.note || '').trim() ? plainMarkdown(h.note) : h.text;
+    const text = ((h.note || '').trim() && plainMarkdown(h.note)) || h.text || '';
     const dot = colorOf(h.color).hex;
     return `<button class="recent-item" data-book="${book.id}" data-page="${h.page}">
       <span class="recent-dot" style="background:${dot}"></span>
@@ -160,10 +157,10 @@ export function render() {
         </div>
       </article>
       <div class="stats">
-        <div class="stat"><div class="stat-top"><span>Hoje</span><span class="stat-seat" aria-hidden="true"><svg class="shape-fill" viewBox="0 0 100 100"><use href="#s-pebble"/></svg><svg class="icon"><use href="#i-check"/></svg></span></div><strong>${todayPages}</strong><span>${plural(todayPages, 'página lida', 'páginas lidas')}</span></div>
+        <div class="stat"><div class="stat-top"><span>Hoje</span><span class="stat-seat" aria-hidden="true"><svg class="shape-fill" viewBox="0 0 100 100"><use href="#s-pebble"/></svg><svg class="icon"><use href="#i-check"/></svg></span></div><strong>${todayPages}</strong><span>${todayPages === 1 ? 'página lida' : 'páginas lidas'}</span></div>
         <div class="stat"><div class="stat-top"><span>Sequência</span><span class="stat-seat" aria-hidden="true"><svg class="shape-fill" viewBox="0 0 100 100"><use href="#s-sunny"/></svg><svg class="icon"><use href="#i-flame"/></svg></span></div><strong>${streak}</strong><span>${streak === 1 ? 'dia seguido' : 'dias seguidos'}</span></div>
-        <div class="stat"><div class="stat-top"><span>Estante</span><span class="stat-seat" aria-hidden="true"><svg class="shape-fill" viewBox="0 0 100 100"><use href="#s-gem"/></svg><svg class="icon"><use href="#i-book"/></svg></span></div><strong>${state.books.length}</strong><span>${plural(state.books.length, 'livro', 'livros')}</span></div>
-        <div class="stat"><div class="stat-top"><span>Notas</span><span class="stat-seat" aria-hidden="true"><svg class="shape-fill" viewBox="0 0 100 100"><use href="#s-arch"/></svg><svg class="icon"><use href="#i-note"/></svg></span></div><strong>${notes.length}</strong><span>${plural(notes.length, 'anotação', 'anotações')}</span></div>
+        <div class="stat"><div class="stat-top"><span>Estante</span><span class="stat-seat" aria-hidden="true"><svg class="shape-fill" viewBox="0 0 100 100"><use href="#s-gem"/></svg><svg class="icon"><use href="#i-book"/></svg></span></div><strong>${state.books.length}</strong><span>${state.books.length === 1 ? 'livro' : 'livros'}</span></div>
+        <div class="stat"><div class="stat-top"><span>Notas</span><span class="stat-seat" aria-hidden="true"><svg class="shape-fill" viewBox="0 0 100 100"><use href="#s-arch"/></svg><svg class="icon"><use href="#i-note"/></svg></span></div><strong>${notes.length}</strong><span>${notes.length === 1 ? 'anotação' : 'anotações'}</span></div>
       </div>
     </div>
     <div class="dash-bottom">
